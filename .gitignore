@@ -1,0 +1,21 @@
+# файлы игры и всё, что из них получено
+disc/
+*.rvz
+*.iso
+*.gcm
+generated/
+build/
+platform/switch/build/
+platform/switch/*.nro
+platform/switch/*.nacp
+platform/switch/*.elf
+platform/switch/*.map
+platform/switch/build_switch.log
+__pycache__/
+dist/
+memcard_a.raw
+settings.ini
+platform/switch/icon.jpg
+*.raw
+log.txt
+*.dol
