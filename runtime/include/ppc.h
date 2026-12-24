@@ -340,6 +340,65 @@ PPC_INLINE void ppc_psq_storeS(PPCContext* c, uint8_t* base, uint32_t ea, int fs
 #endif
 	ppc_psq_store_slow(base, ea, c->f[fs], c->ps1[fs], w, c->gqr[i]);
 }
+/* То же для регистров в локальных переменных (tools/gcrecomp/regs.py) */
+PPC_INLINE PPCPair ppc_psq_loadP(uint8_t* base, uint32_t ea, int w, uint32_t gqr) {
+	PPCPair o;
+	if (PPC_UNLIKELY((gqr & 0x00040000u) || PPC_IS_HW(ea))) return ppc_psq_load_slow(base, ea, w, gqr);
+	const uint8_t* p = base + (ea & GUEST_MEM_MASK); uint32_t u; float f;
+#ifdef PPC_NEON
+	if (!w) {
+		float64x2_t v = vcvt_f64_f32(vreinterpret_f32_u8(vrev32_u8(vld1_u8(p))));
+		o.a = vgetq_lane_f64(v, 0); o.b = vgetq_lane_f64(v, 1); return o;
+	}
+#endif
+	memcpy(&u, p, 4); u = bswap32(u); memcpy(&f, &u, 4); o.a = f; o.b = 1.0;
+	if (!w) { memcpy(&u, p + 4, 4); u = bswap32(u); memcpy(&f, &u, 4); o.b = f; }
+	return o;
+}
+PPC_INLINE void ppc_psq_storeP(uint8_t* base, uint32_t ea, double a, double b, int w, uint32_t gqr) {
+#ifndef PPC_WATCH
+	if (PPC_LIKELY(!(gqr & 4u) && !PPC_IS_HW(ea))) {
+		uint8_t* p = base + (ea & GUEST_MEM_MASK);
+#ifdef PPC_NEON
+		if (!w) { vst1_u8(p, vrev32_u8(vreinterpret_u8_f32(vcvt_f32_f64(vsetq_lane_f64(b, vdupq_n_f64(a), 1))))); return; }
+#endif
+		float f = (float)a; uint32_t u;
+		memcpy(&u, &f, 4); u = bswap32(u); memcpy(p, &u, 4);
+		if (!w) { f = (float)b; memcpy(&u, &f, 4); u = bswap32(u); memcpy(p + 4, &u, 4); }
+		return;
+	}
+#endif
+	ppc_psq_store_slow(base, ea, a, b, w, gqr);
+}
+PPC_INLINE PPCPair ppc_psq_loadPS(uint8_t* base, uint32_t ea, int w, uint32_t gqr) {
+	PPCPair o;
+	if (PPC_UNLIKELY((gqr & 0x00040000u) || 0)) return ppc_psq_load_slow(base, ea, w, gqr);
+	const uint8_t* p = base + (ea & GUEST_MEM_MASK); uint32_t u; float f;
+#ifdef PPC_NEON
+	if (!w) {
+		float64x2_t v = vcvt_f64_f32(vreinterpret_f32_u8(vrev32_u8(vld1_u8(p))));
+		o.a = vgetq_lane_f64(v, 0); o.b = vgetq_lane_f64(v, 1); return o;
+	}
+#endif
+	memcpy(&u, p, 4); u = bswap32(u); memcpy(&f, &u, 4); o.a = f; o.b = 1.0;
+	if (!w) { memcpy(&u, p + 4, 4); u = bswap32(u); memcpy(&f, &u, 4); o.b = f; }
+	return o;
+}
+PPC_INLINE void ppc_psq_storePS(uint8_t* base, uint32_t ea, double a, double b, int w, uint32_t gqr) {
+#ifndef PPC_WATCH
+	if (PPC_LIKELY(!(gqr & 4u) && !0)) {
+		uint8_t* p = base + (ea & GUEST_MEM_MASK);
+#ifdef PPC_NEON
+		if (!w) { vst1_u8(p, vrev32_u8(vreinterpret_u8_f32(vcvt_f32_f64(vsetq_lane_f64(b, vdupq_n_f64(a), 1))))); return; }
+#endif
+		float f = (float)a; uint32_t u;
+		memcpy(&u, &f, 4); u = bswap32(u); memcpy(p, &u, 4);
+		if (!w) { f = (float)b; memcpy(&u, &f, 4); u = bswap32(u); memcpy(p + 4, &u, 4); }
+		return;
+	}
+#endif
+	ppc_psq_store_slow(base, ea, a, b, w, gqr);
+}
 void     ppc_lswi(PPCContext* c, uint8_t* base, uint32_t ea, int rd, int n);
 void     ppc_stswi(PPCContext* c, uint8_t* base, uint32_t ea, int rs, int n);
 

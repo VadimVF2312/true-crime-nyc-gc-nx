@@ -38,8 +38,8 @@ copy `sys` and `files` from your own disc to `sdmc:/switch/tcnyc-gc/disc/`. Docs
 
 ## Настройки (`settings.ini`)
 
-`resolution` — разрешение рендера: `2x` от GameCube по умолчанию (1024x960), на экран всегда выводится 1280x720;
-если медленно, попробовать `1.5x` (768x720), `1x` (512x480) или `640x360`. `widescreen` — 16:9,
+`resolution` — разрешение рендера: `1.5x` от GameCube по умолчанию (768x720), на экран всегда выводится 1280x720;
+чётче — `2x` (1024x960), если медленно — `1x` (512x480) или `640x360`. `widescreen` — 16:9,
 `renderer` — `opengl` или `software` (процессором, только для сверки), `sound`.
 
 ## Сборка

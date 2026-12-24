@@ -850,6 +850,8 @@ static void gl_perf(void) {
 	rt_log("GL: %.1f к/с, на кадр: отрисовок %u, сбросов %u, вершин %u, новых текстур %.1f (%u КБ); шейдеров всего %d+%d, текстур %d; мс: разбор %.1f, вызовы GL %.1f, показ %.1f, GPU ждал игру %.1f, игра ждала GPU %.1f; загрузка %.1f, ждали видеокарту %.1f; игра простаивала %u%%",
 		last ? n * 1e9 / (double)(now - last) : 0.0, st_batches / n, st_flush / n, st_verts / n, (double)st_tex / n, st_texb / n / 1024, g_nvs, g_nfs, g_txn, s_pf_draw * 1e-6 / n, s_pf_flush * 1e-6 / n,
 		s_pf_swap * 1e-6 / n, g_gx_idle_ns * 1e-6 / n, g_gx_full_ns * 1e-6 / n, s_pf_up * 1e-6 / n, s_pf_wait * 1e-6 / n, last ? (unsigned)(g_guest_idle_ns * 100 / (now - last)) : 0);
+	extern void rt_wait_report(int frames); extern uint32_t g_gx_wakes; static uint32_t pw;
+	rt_log("  побудок GPU %.0f на кадр", (double)(g_gx_wakes - pw) / n); pw = g_gx_wakes; rt_wait_report(n);
 	s_pf_swap = g_gx_idle_ns = g_gx_full_ns = s_pf_up = s_pf_wait = 0; g_guest_idle_ns = 0;
 	last = now; n = 0; st_batches = st_flush = st_verts = st_tex = st_texb = 0; s_pf_draw = s_pf_flush = 0;
 	GLenum e = gl.GetError(); static int en; if (e && en++ < 10) rt_log("GL: ошибка 0x%X", e);

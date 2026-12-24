@@ -92,7 +92,8 @@ void rt_dsp_tick(uint64_t now) {
 	}
 	s_dspcr |= 0x08;                 /* AIDINT */
 	dsp_update_irq();
-	aid_start_block(now);
+	/* следующий блок идёт встык с прошлым: иначе опоздания потока таймера копятся и звук отстаёт */
+	aid_start_block(now - s_aid_end < 20000000ull ? s_aid_end : now);
 }
 
 static void aram_dma(void) {

@@ -258,6 +258,29 @@ static void gpu_start(void) {
 	pthread_attr_destroy(&a);
 }
 
+/* Поток GPU будим не на каждые 32 байта (на Switch это вызов ядра), а раз в 8 КБ, на конец кадра (PE)
+ * и когда игра засыпает. Пропущенная побудка не страшна: поток GPU сам просыпается через 2 мс. */
+#define WAKE_STEP 8192u
+static uint32_t s_woken; uint32_t g_gx_wakes;
+void rt_gx_fifo_kick(void) { if (s_started && s_woken != s_w) { s_woken = s_w; g_gx_wakes++; wake(); } }
+
+static inline __attribute__((always_inline)) void fifo_publish(uint32_t w, uint32_t nw) {
+#ifdef TC_FIFO_DUMP
+	{ static FILE* fd; if (!fd) fd = fopen("fifo.txt", "wb"); static int k; if (k++ < 60000) { fprintf(fd, "%08X ", g_cur_ctx->lr); for (uint32_t i = w; i != nw; i++) fprintf(fd, "%02X", s_ring[i & (RING_SIZE - 1)]); fputc(10, fd); if (k == 3000 || k == 60000) fflush(fd); } }
+#endif
+	s_w = nw;
+	if ((nw ^ w) & ~31u) {
+		__atomic_store_n(&s_wpub, nw & ~31u, __ATOMIC_RELEASE);
+		if (PPC_UNLIKELY(nw - s_woken >= WAKE_STEP)) rt_gx_fifo_kick();
+	}
+}
+void rt_gx_fifo_push(const uint8_t* bytes, uint32_t n);
+void rt_gx_fifo_w32(uint32_t be) {
+	uint32_t w = s_w, nw = w + 4, o = w & (RING_SIZE - 1);
+	if (PPC_UNLIKELY(!s_started || nw - s_rc > RING_SIZE - 64 || o > RING_SIZE - 4)) { rt_gx_fifo_push((const uint8_t*)&be, 4); return; }
+	memcpy(s_ring + o, &be, 4);
+	fifo_publish(w, nw);
+}
 void rt_gx_fifo_push(const uint8_t* bytes, uint32_t n) {
 	if (PPC_UNLIKELY(!s_started)) gpu_start();
 	uint32_t w = s_w, nw = w + n;
@@ -272,8 +295,7 @@ void rt_gx_fifo_push(const uint8_t* bytes, uint32_t n) {
 	uint32_t o = w & (RING_SIZE - 1);
 	if (PPC_LIKELY(n == 4 && o <= RING_SIZE - 4)) memcpy(s_ring + o, bytes, 4);
 	else for (uint32_t i = 0; i < n; i++) s_ring[(w + i) & (RING_SIZE - 1)] = bytes[i];
-	s_w = nw;
-	if ((nw ^ w) & ~31u) { __atomic_store_n(&s_wpub, nw & ~31u, __ATOMIC_SEQ_CST); wake(); }
+	fifo_publish(w, nw);
 }
 
 /* VI: показать XFB. Выполняет поток GPU, у него контекст GL и список копий кадра. */

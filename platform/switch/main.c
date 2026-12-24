@@ -164,6 +164,50 @@ static void update_pad(PadState* pad) {
 	rt_pad_set(b, ax);
 }
 
+/* ---------------------------------------------------------------- профиль игры в журнал
+ * Раз в 2 мс останавливаем поток игры на мгновение и смотрим, в какой функции он стоит. */
+extern const PPCFuncEntry g_recomp_funcs[]; extern const uint32_t g_recomp_func_count;
+extern volatile uint32_t g_active_handle;
+uint32_t rt_host_thread_handle(void) { return threadGetCurHandle(); }
+static struct { u64 pc; u32 addr; } *s_pfn;
+static u32 *s_phit, s_ptotal, s_pother[256]; static u64 s_pbase; static u64 s_potha[256];
+static int pfn_cmp(const void* a, const void* b) { u64 x = *(const u64*)a, y = *(const u64*)b; return x < y ? -1 : x > y; }
+static void prof_init(void) {
+	MemoryInfo mi = {0}; u32 pi; svcQueryMemory(&mi, &pi, (u64)&prof_init); s_pbase = mi.addr;
+	s_pfn = malloc(sizeof *s_pfn * g_recomp_func_count); s_phit = calloc(g_recomp_func_count, 4);
+	if (!s_pfn || !s_phit) { s_pfn = NULL; return; }
+	for (u32 i = 0; i < g_recomp_func_count; i++) { s_pfn[i].pc = (u64)g_recomp_funcs[i].fn; s_pfn[i].addr = g_recomp_funcs[i].addr; }
+	qsort(s_pfn, g_recomp_func_count, sizeof *s_pfn, pfn_cmp);
+}
+static void prof_sample(void) {
+	Handle h = g_active_handle; ThreadContext x;
+	if (!s_pfn || !h || R_FAILED(svcSetThreadActivity(h, ThreadActivity_Paused))) return;
+	Result rc = svcGetThreadContext3(&x, h);
+	svcSetThreadActivity(h, ThreadActivity_Runnable);
+	if (R_FAILED(rc)) return;
+	u64 pc = x.pc.x; u32 lo = 0, hi = g_recomp_func_count; s_ptotal++;
+	while (lo < hi) { u32 m = (lo + hi) / 2; if (s_pfn[m].pc <= pc) lo = m + 1; else hi = m; }
+	if (lo && lo < g_recomp_func_count) { s_phit[lo - 1]++; return; }
+	pc = (pc - s_pbase) & ~0x3Full;                                   /* рантайм, libnx, ядро: смещение в .elf */
+	for (int i = 0; i < 256; i++) { if (!s_pother[i]) s_potha[i] = pc; if (s_potha[i] == pc) { s_pother[i]++; return; } }
+}
+static void prof_report(void) {
+	if (!s_pfn || s_ptotal < 100) return;
+	for (int row = 0; row < 3; row++) {
+		char b[400]; int n = 0;
+		for (int k = 0; k < 12; k++) {
+			u32 best = 0, bi = 0; int oth = 0;
+			for (u32 i = 0; i < g_recomp_func_count; i++) if (s_phit[i] > best) { best = s_phit[i]; bi = i; }
+			for (u32 i = 0; i < 256; i++) if (s_pother[i] > best) { best = s_pother[i]; bi = i; oth = 1; }
+			if (!best) break;
+			n += snprintf(b + n, sizeof b - n, oth ? " +%llX:%.1f" : " %llX:%.1f", (unsigned long long)(oth ? s_potha[bi] : s_pfn[bi].addr), best * 100.0 / s_ptotal);
+			if (oth) s_pother[bi] = 0; else s_phit[bi] = 0;
+		}
+		if (n) rt_log("[проф]%s", b);
+	}
+	memset(s_phit, 0, g_recomp_func_count * 4); memset(s_pother, 0, sizeof s_pother); s_ptotal = 0;
+}
+
 int main(int argc, char** argv) {
 	(void)argc; (void)argv;
 	mkdir("sdmc:/switch", 0777); mkdir(HOME, 0777);
@@ -185,6 +229,7 @@ int main(int argc, char** argv) {
 	host_set_disc_root(DISC_ROOT);
 	host_load_settings("sdmc:/switch/tcnyc-gc/settings.ini");
 	rt_dispatch_init();
+	prof_init();
 	rt_hle_install_defaults();
 	rt_hw_init();
 	rt_memcard_init(HOME "/memcard_a.raw");
@@ -207,7 +252,8 @@ int main(int argc, char** argv) {
 		update_pad(&pad);
 		rt_hw_tick();                                  /* декрементер, AI DMA, VI — ~1 кГц */
 		u64 now = armGetSystemTick();
-		if (now >= next_stat) { next_stat = now + armNsToTicks(5000000000ull); rt_hw_stats(); }
+		static int tick; if (started && !(++tick & 1)) prof_sample();
+		if (now >= next_stat) { static int k; next_stat = now + armNsToTicks(5000000000ull); rt_hw_stats(); if (++k % 3 == 0) prof_report(); }
 		if (now >= next) {
 			next += frame;
 			if (now > next + frame * 4) next = now;    /* не догонять после долгих пауз */

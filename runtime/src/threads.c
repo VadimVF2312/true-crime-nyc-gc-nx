@@ -17,7 +17,40 @@
  */
 #include "runtime.h"
 #include "hostclock.h"
-uint64_t g_guest_idle_ns; static uint64_t s_idle_from;   /* простой игры: от входа SelectThread в ожидание до выбора потока */
+uint64_t g_guest_idle_ns; static uint64_t s_idle_from; static int s_idle_irq;
+/* Чего ждала игра: простой по местам, откуда уснул последний поток (цепочка LR по стеку гостя) */
+#define WAITS 32
+void rt_vi_wait(int first); void rt_gx_fifo_kick(void);
+uint32_t rt_host_thread_handle(void); volatile uint32_t g_active_handle;   /* поток хоста, который сейчас исполняет игру */
+static struct { uint32_t lr[5]; uint64_t ns; uint32_t n; } s_wait[WAITS]; static int s_nwait, s_wait_cur = -1;
+static void idle_stop(void) {
+	if (!s_idle_from) return;
+	uint64_t t = real_ns() - s_idle_from; s_idle_from = 0; g_guest_idle_ns += t;
+	if (s_wait_cur >= 0) s_wait[s_wait_cur].ns += t;
+}
+static void wait_key(PPCContext* c) {
+	uint32_t k[5] = {0}, sp = c->r[1]; int n = 0;
+	for (int i = 0; i < 9 && n < 5; i++) {
+		if (sp < 0x7E000000u || sp >= 0x81800000u) break;
+		uint32_t up = R32(g_mem, sp); if (up <= sp || up - sp > 0x100000) break;
+		if (i >= 1) k[n++] = R32(g_mem, up + 4);
+		sp = up;
+	}
+	int i; for (i = 0; i < s_nwait && memcmp(s_wait[i].lr, k, sizeof k); i++) {}
+	if (i == s_nwait) { if (s_nwait == WAITS) { s_wait_cur = -1; return; } s_nwait++; memcpy(s_wait[i].lr, k, sizeof k); s_wait[i].ns = 0; s_wait[i].n = 0; }
+	s_wait[i].n++; s_wait_cur = i;
+	if (k[0] == 0x8000D064u && (k[1] == 0x8003D194u || k[1] == 0x8003D1BCu)) rt_vi_wait(k[1] == 0x8003D194u);   /* конец кадра */
+}
+void rt_wait_report(int frames) {
+	for (int q = 0; q < 5; q++) {
+		int b = -1; for (int i = 0; i < s_nwait; i++) if (s_wait[i].n && (b < 0 || s_wait[i].ns > s_wait[b].ns)) b = i;
+		if (b < 0) break;
+		rt_log("  ждёт %.1f мс/кадр, %.1f раз: %08X < %08X < %08X < %08X < %08X", s_wait[b].ns * 1e-6 / frames, (double)s_wait[b].n / frames, s_wait[b].lr[0], s_wait[b].lr[1], s_wait[b].lr[2], s_wait[b].lr[3], s_wait[b].lr[4]);
+		s_wait[b].n = 0; s_wait[b].ns = 0;
+	}
+	for (int i = 0; i < s_nwait; i++) s_wait[i].n = 0, s_wait[i].ns = 0;
+}
+   /* простой игры: от входа SelectThread в ожидание до выбора потока */
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -68,6 +101,7 @@ static HostThread* self_thread(PPCContext* c) {
 		t_self->th = pthread_self();
 		t_self->id = s_next_id++;
 		t_self->cur = c;
+		g_active_handle = rt_host_thread_handle();
 	}
 	return t_self;
 }
@@ -136,6 +170,7 @@ static uint32_t hand_off(HostThread* me, HostThread* to, uint32_t ctx) {
 	uint32_t r = me->resume;
 	me->resume = 0;
 	pthread_mutex_unlock(&s_lock);
+	g_active_handle = rt_host_thread_handle();
 	return r;
 }
 
@@ -169,6 +204,7 @@ static void* thread_main(void* arg) {
 	me->resume = 0;
 	pthread_mutex_unlock(&s_lock);
 	if (ctx == RESUME_DIE) return NULL;
+	g_active_handle = rt_host_thread_handle();
 	resume_here(&me->cpu, g_mem, ctx);
 	return NULL;
 }
@@ -205,12 +241,14 @@ static void resume_here(PPCContext* c, uint8_t* base, uint32_t ctx) {
 
 /* HLE OSLoadContext(r3 = OSContext*) */
 void hle_OSLoadContext(PPCContext* c, uint8_t* base) {
-	if (s_idle_from) { g_guest_idle_ns += real_ns() - s_idle_from; s_idle_from = 0; }
 	HostThread* me = self_thread(c);
 	uint32_t ctx = c->r[3];
+	int irq_ret = me->irq_depth && me->irq[me->irq_depth - 1].ctx == ctx;
+	idle_stop();
+	if (!irq_ret) s_idle_irq = 0;
 
 	/* 1. возврат из обработчика прерывания в прерванный код этого же потока */
-	if (me->irq_depth && me->irq[me->irq_depth - 1].ctx == ctx) {
+	if (irq_ret) {
 		IrqFrame* f = &me->irq[me->irq_depth - 1];
 		*c = f->snap;
 		rt_check_sp(c, "возврат из прерывания (OSLoadContext)", ctx);
@@ -292,7 +330,7 @@ void hle_ThrowRestore(PPCContext* c, uint8_t* base) {
 /* HLE OSSetCurrentContext(r3): та же семантика, что у оригинала,
  * плюс диагностика установки NULL. */
 void hle_OSSetCurrentContext(PPCContext* c, uint8_t* base) {
-	if (c->lr == 0x80021984u) s_idle_from = real_ns();     /* SelectThread: готовых потоков нет */
+	if (c->lr == 0x80021984u) { rt_gx_fifo_kick(); wait_key(c); s_idle_from = real_ns(); }     /* SelectThread: готовых потоков нет */
 	uint32_t ctx = c->r[3];
 	if (!ctx) {
 		static int n;
@@ -351,6 +389,7 @@ void rt_threads_dump(void) {
 int  hle_irq_enter(PPCContext* c, uint32_t ctx, void** jb_out) {
 	HostThread* me = self_thread(c);
 	if (me->irq_depth >= 4) return -1;
+	if (s_idle_from) { idle_stop(); s_idle_irq = 1; }   /* обработчик — не простой */
 	IrqFrame* f = &me->irq[me->irq_depth++];
 	f->ctx = ctx;
 	f->snap = *c;
@@ -360,5 +399,6 @@ int  hle_irq_enter(PPCContext* c, uint32_t ctx, void** jb_out) {
 void hle_irq_leave(PPCContext* c) {
 	HostThread* me = self_thread(c);
 	if (me->irq_depth > 0) me->irq_depth--;
+	if (s_idle_irq && !me->irq_depth) { s_idle_irq = 0; s_idle_from = real_ns(); }
 }
 int hle_irq_depth(PPCContext* c) { return self_thread(c)->irq_depth; }

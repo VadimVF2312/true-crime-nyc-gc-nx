@@ -117,6 +117,8 @@ def main():
         emitted[s] = (fe, fe.emit())
     from .emit import cr_locals
     text = cr_locals({s: v[1] for s, v in emitted.items()})
+    from .regs import reg_locals
+    text = reg_locals(text)
     for s, e in ana.functions:
         fe, lines = emitted[s][0], text[s]
         if s in symbols:

@@ -25,6 +25,7 @@ static void on_signal(int s) {
 #include <time.h>
 static void* watchdog(void* arg) {
 	(void)arg;
+	__declspec(dllimport) unsigned __stdcall timeBeginPeriod(unsigned); timeBeginPeriod(1);   /* иначе тик «железа» 15 мс вместо 1 */
 	int frames = 0;
 	for (;;) {
 		struct timespec ts = {0, 1000000};
@@ -110,6 +111,7 @@ static void present_dump(const uint32_t* rgba, int w, int h) {
 	png_write_rgba(path, rgba, w, h);
 }
 
+uint32_t rt_host_thread_handle(void) { return 0; }
 int main(int argc, char** argv) {
 	host_set_disc_root(argc > 1 ? argv[1] : "../disc");
 	if (getenv("TC_DUMP")) { s_dump_every = atoi(getenv("TC_DUMP")); if (s_dump_every < 1) s_dump_every = 1; }

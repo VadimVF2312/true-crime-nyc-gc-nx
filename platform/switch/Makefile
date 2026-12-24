@@ -18,7 +18,7 @@ INCLUDES    := ../../runtime/include ../../generated ../../third_party/gl
 
 APP_TITLE   := True Crime NYC (GC recomp)
 APP_AUTHOR  := homebrew
-APP_VERSION := 0.1.0
+APP_VERSION := 0.1.1
 
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS   := -g -O2 -ffunction-sections -fwrapv -fno-strict-aliasing -w $(ARCH) $(DEFINES) $(INCLUDE) -D__SWITCH__

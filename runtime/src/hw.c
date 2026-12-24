@@ -489,10 +489,11 @@ uint32_t hw_read32(uint8_t* base, uint32_t a) {
 	return bswap32(REG32(o));
 }
 
+void rt_gx_fifo_w32(uint32_t be);
 void hw_write32(uint8_t* base, uint32_t a, uint32_t v) {
 	(void)base;
+	if (PPC_LIKELY((a & 0xFFFF8000u) == 0xCC008000u)) { s_fifo_bytes += 4; rt_gx_fifo_w32(bswap32(v)); return; }   /* GX FIFO */
 	if ((a >> 28) == 0xE) { v = bswap32(v); memcpy(&s_locked_cache[a & 0x3FFF], &v, 4); return; }
-	if ((a & 0xFFFF0000u) == 0xCC000000u && (a & 0xFFFF) >= 0x8000) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v }; s_fifo_bytes += 4; rt_gx_fifo_push(b, 4); return; } /* GX FIFO */
 	if ((a & 0xFF000000u) != 0xCC000000u) { LOG_LIMITED("W32 вне памяти 0x%08X = 0x%08X", a, v); return; }
 	uint32_t o = a & 0xFFFF;
 	if (o == 0x3000) { clear_pi(v); return; }
@@ -571,6 +572,16 @@ void rt_hw_init(void) {
 /* Декрементер: исключение 0x900 при переходе DEC через ноль (OSAlarm, OSSleepTicks). */
 void rt_dec_armed(void) { s_stat_mtdec++; s_dec_armed = 1; s_dec_pending = 0; update_irq(); }
 
+/* Игра показывает кадр только по обратному ходу луча и не чаще 30 раз в секунду. Кадр, который уже опоздал
+ * (больше двух периодов после прошлого показа), ждать следующего луча не заставляем: иначе частота падает
+ * ступенями 30, 20, 15, 12. Зовётся, когда игра уснула в ожидании луча (threads.c). */
+#define VI_NS 16666667ull
+static volatile int s_vi_pull, s_vi_waited; static volatile uint64_t s_flip;
+void rt_vi_wait(int first) {
+	if (first && rt_host_ticks_ns() - s_flip > 2 * VI_NS) s_vi_pull = 1;
+	s_vi_waited = 1;
+}
+
 /* Вызывается ~1000 раз в секунду из потока платформы. */
 void rt_hw_tick(void) {
 	static uint64_t next_vi;
@@ -583,8 +594,11 @@ void rt_hw_tick(void) {
 	ai_tick();
 	rt_dsp_tick(now);
 	rt_memcard_tick(now);
-	if (now < next_vi) return;
-	next_vi = now + 16666667ull;
+	int pull = s_vi_pull; s_vi_pull = 0;
+	if (now < next_vi && !(pull && next_vi - now <= VI_NS)) return;
+	next_vi += VI_NS;                                    /* досрочный луч сдвигает только себя: в среднем ровно 60 Гц */
+	if (next_vi + 4 * VI_NS < now) next_vi = now + VI_NS;
+	if (s_vi_waited) { s_vi_waited = 0; s_flip = now; }
 	s_vi_present_req = 1;
 	si_vi_poll();
 	/* VI DI0 (0xCC002030): бит 31 — статус прерывания, бит 28 — разрешение */
